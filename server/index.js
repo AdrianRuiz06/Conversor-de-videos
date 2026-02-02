@@ -3,17 +3,27 @@ const cors = require('cors');
 const YTDlpWrap = require('yt-dlp-wrap').default;
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 // Node 18+ has native fetch.
 
 const app = express();
-const port = 3000;
+const port = process.env.PORT || 3000;
 
 app.use(cors());
 app.use(express.json());
 
-// We specifically want the macOS standalone binary to avoid python dependency issues
-const BINARY_FILENAME = 'yt-dlp_macos';
-const BINARY_URL = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos';
+// Dynamic binary selection based on OS
+const getBinaryFilename = () => {
+    const platform = os.platform();
+    if (platform === 'darwin') return 'yt-dlp_macos';
+    if (platform === 'linux') return 'yt-dlp_linux';
+    // Fallback or error? Let's default to linux for cloud/container environments if unknown
+    console.warn(`Unknown platform ${platform}, defaulting to linux binary`);
+    return 'yt-dlp_linux';
+};
+
+const BINARY_FILENAME = getBinaryFilename();
+const BINARY_URL = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${BINARY_FILENAME}`;
 const ytDlpBinaryPath = path.join(__dirname, BINARY_FILENAME);
 
 // Initialize with the path, but we might need to download it first
@@ -28,18 +38,12 @@ const downloadFile = async (url, dest) => {
     fs.writeFileSync(dest, buffer);
 };
 
-const ensureYtDlp = async () => {
-    // If binary exists but is small (error html?) or we just want to be sure, check size? 
-    // For now, if it exists we assume it's good. 
-    // If previous attempt left a bad file (e.g. index.js was running old code), we might want to delete it if it's not executable.
-
+const ensuresYtDlp = async () => {
     if (!fs.existsSync(ytDlpBinaryPath)) {
         console.log(`Downloading ${BINARY_FILENAME} from ${BINARY_URL}...`);
         try {
             await downloadFile(BINARY_URL, ytDlpBinaryPath);
             console.log('Download complete.');
-
-            // Make executable using fs (chmod +x)
             fs.chmodSync(ytDlpBinaryPath, 0o755);
             console.log('Binary made executable.');
         } catch (err) {
@@ -48,7 +52,6 @@ const ensureYtDlp = async () => {
         }
     } else {
         console.log(`Binary exists at ${ytDlpBinaryPath}`);
-        // Ensure it is executable even if it exists
         try {
             fs.chmodSync(ytDlpBinaryPath, 0o755);
         } catch (e) { console.error('Error setting permissions:', e); }
@@ -61,8 +64,6 @@ const ensureYtDlp = async () => {
         console.log(`yt-dlp version: ${version}`);
     } catch (e) {
         console.error('Binary verification failed:', e);
-        // If verification fails, maybe delete and retry?
-        // fs.unlinkSync(ytDlpBinaryPath);
     }
 };
 
@@ -96,12 +97,10 @@ app.get('/api/download', (req, res) => {
     let ytArgs = [url];
 
     if (format === 'mp3') {
-        // Audio: try best audio
         ytArgs.push('-f', 'bestaudio/best');
         res.header('Content-Disposition', 'attachment; filename="audio.m4a"');
         res.header('Content-Type', 'audio/mp4');
     } else {
-        // Video: try best
         ytArgs.push('-f', 'best');
         res.header('Content-Disposition', 'attachment; filename="video.mp4"');
         res.header('Content-Type', 'video/mp4');
@@ -113,9 +112,7 @@ app.get('/api/download', (req, res) => {
 
         stream.on('error', (err) => {
             console.error('Stream error:', err);
-            if (!res.headersSent) {
-                res.status(500).send('Download failed');
-            }
+            // Cannot send error if headers sent
         });
     } catch (error) {
         console.error('Download setup error:', error);
@@ -123,7 +120,7 @@ app.get('/api/download', (req, res) => {
     }
 });
 
-ensureYtDlp().then(() => {
+ensuresYtDlp().then(() => {
     app.listen(port, () => {
         console.log(`Server running at http://localhost:${port}`);
     });
