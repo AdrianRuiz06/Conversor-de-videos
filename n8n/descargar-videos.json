@@ -1,0 +1,178 @@
+{
+  "id": "descargarVideos1",
+  "name": "Descargar vídeos por carpeta",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Descargar vídeos",
+        "formDescription": "Pega los enlaces y elige la carpeta.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Carpeta",
+              "placeholder": "Viaje",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Formato",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "MP4"
+                  },
+                  {
+                    "option": "MP3"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Enlaces",
+              "fieldType": "textarea",
+              "placeholder": "Un enlace por línea",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "a1",
+      "name": "Formulario",
+      "webhookId": "descargar-videos-conversor"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Saca todos los enlaces del texto, uno por vídeo, sin repetidos\nconst { Carpeta, Formato, Enlaces } = $input.first().json;\nconst urls = [...new Set(String(Enlaces).match(/https?:\\/\\/[^\\s,;<>\"]+/g) || [])];\nif (!urls.length) throw new Error('No he encontrado ningún enlace');\nreturn urls.map((url) => ({ json: { url, folder: Carpeta, format: String(Formato).toLowerCase() } }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "id": "a2",
+      "name": "Separar enlaces"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:3000/api/save",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 2000
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 1800000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "id": "a3",
+      "name": "Descargar y guardar",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const links = $('Separar enlaces').all();\nconst rows = $input.all().map((item, i) => {\n  const r = item.json;\n  const body = r.body ?? {};\n  if (r.statusCode === 200 && body.ok) return { ok: true, text: `OK: ${body.name}` };\n  const why = body.error || r.error?.message || r.error || 'error desconocido';\n  return { ok: false, text: `FALLO: ${links[i]?.json.url} (${why})` };\n});\nconst ok = rows.filter((r) => r.ok).length;\nreturn [{ json: { titulo: `${ok} de ${rows.length} descargados`, detalle: rows.map((r) => r.text).join('\\n') } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "id": "a4",
+      "name": "Resumen"
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "completionTitle": "={{ $json.titulo }}",
+        "completionMessage": "={{ $json.detalle }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ],
+      "id": "a5",
+      "name": "Resultado",
+      "webhookId": "descargar-videos-resultado"
+    }
+  ],
+  "connections": {
+    "Formulario": {
+      "main": [
+        [
+          {
+            "node": "Separar enlaces",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Separar enlaces": {
+      "main": [
+        [
+          {
+            "node": "Descargar y guardar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Descargar y guardar": {
+      "main": [
+        [
+          {
+            "node": "Resumen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resumen": {
+      "main": [
+        [
+          {
+            "node": "Resultado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

@@ -118,17 +118,9 @@ app.post('/api/info', async (req, res) => {
 });
 
 // YouTube entrega imagen y sonido por separado: se descargan a una carpeta
-// temporal, se unen (o se pasan a MP3) con ffmpeg y después se envía el archivo.
-app.get('/api/download', async (req, res) => {
-    const isMp3 = req.query.format === 'mp3';
-    const url = parseVideoUrl(req.query.url);
-    if (!url) return res.status(400).json({ error: 'Enlace no válido. Usa YouTube, TikTok o Instagram.' });
-
-    console.log(`Download request for: ${url} [${isMp3 ? 'mp3' : 'mp4'}]`);
-
+// temporal y se unen (o se pasan a MP3) con ffmpeg. Quien llama borra tempDir.
+const downloadMedia = async (url, isMp3) => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'conversor-'));
-    const cleanUp = () => fs.rm(tempDir, { recursive: true, force: true }, () => {});
-
     try {
         const format = isMp3
             ? ['-f', 'ba/b']
@@ -136,25 +128,85 @@ app.get('/api/download', async (req, res) => {
         await ytDlpWrap.execPromise([
             ...BASE_ARGS, ...format,
             '--ffmpeg-location', ffmpegPath,
-            '-o', path.join(tempDir, 'media.%(ext)s'),
+            '--windows-filenames',
+            '-o', path.join(tempDir, '%(title).120B.%(ext)s'),
             url,
         ]);
 
-        const downloaded = fs.readdirSync(tempDir).find((f) => f.startsWith('media.'));
+        const downloaded = fs.readdirSync(tempDir)[0];
         if (!downloaded) throw new Error('ERROR: no se ha generado ningún archivo');
         let file = path.join(tempDir, downloaded);
 
         if (isMp3) {
-            const mp3 = path.join(tempDir, 'audio.mp3');
-            await execFileAsync(ffmpegPath, ['-y', '-loglevel', 'error', '-i', file, '-vn', '-b:a', '192k', mp3]);
-            file = mp3;
+            const mp3 = path.join(tempDir, `${path.parse(downloaded).name}.mp3`);
+            if (mp3 !== file) {
+                await execFileAsync(ffmpegPath, ['-y', '-loglevel', 'error', '-i', file, '-vn', '-b:a', '192k', mp3]);
+                file = mp3;
+            }
         }
+        return { file, tempDir };
+    } catch (error) {
+        removeDir(tempDir);
+        throw error;
+    }
+};
 
-        res.download(file, isMp3 ? 'audio.mp3' : `video${path.extname(file)}`, cleanUp);
+const removeDir = (dir) => fs.rm(dir, { recursive: true, force: true }, () => {});
+
+app.get('/api/download', async (req, res) => {
+    const isMp3 = req.query.format === 'mp3';
+    const url = parseVideoUrl(req.query.url);
+    if (!url) return res.status(400).json({ error: 'Enlace no válido. Usa YouTube, TikTok o Instagram.' });
+
+    console.log(`Download request for: ${url} [${isMp3 ? 'mp3' : 'mp4'}]`);
+    try {
+        const { file, tempDir } = await downloadMedia(url, isMp3);
+        res.download(file, path.basename(file), () => removeDir(tempDir));
     } catch (error) {
         console.error('Download error:', error);
-        cleanUp();
         if (!res.headersSent) res.status(500).send(`No se pudo descargar: ${getErrorReason(error)}`);
+    }
+});
+
+// Guarda el vídeo en este ordenador (lo usa n8n): Vídeos/Conversor/<carpeta>/<título>
+const SAVE_DIR = process.env.DOWNLOAD_DIR || path.join(os.homedir(), 'Videos', 'Conversor');
+
+const cleanFolderName = (value) => String(value || '')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[. ]+|[. ]+$/g, '')
+    .slice(0, 80) || 'Sin carpeta';
+
+const freePath = (dir, filename) => {
+    const { name, ext } = path.parse(filename);
+    let target = path.join(dir, filename);
+    for (let i = 2; fs.existsSync(target); i += 1) target = path.join(dir, `${name} (${i})${ext}`);
+    return target;
+};
+
+app.post('/api/save', async (req, res) => {
+    // Los navegadores mandan Origin: así ninguna web puede guardar archivos en tu PC.
+    if (req.headers.origin || process.env.RENDER) return res.status(403).json({ error: 'No permitido' });
+
+    const isMp3 = req.body?.format === 'mp3';
+    const url = parseVideoUrl(req.body?.url);
+    if (!url) return res.status(400).json({ error: 'Enlace no válido. Usa YouTube, TikTok o Instagram.' });
+
+    console.log(`Save request for: ${url} [${isMp3 ? 'mp3' : 'mp4'}]`);
+    try {
+        const { file, tempDir } = await downloadMedia(url, isMp3);
+        try {
+            const folder = path.join(SAVE_DIR, cleanFolderName(req.body.folder));
+            fs.mkdirSync(folder, { recursive: true });
+            const target = freePath(folder, path.basename(file));
+            await fs.promises.copyFile(file, target);
+            res.json({ ok: true, name: path.basename(target), path: target });
+        } finally {
+            removeDir(tempDir);
+        }
+    } catch (error) {
+        console.error('Save error:', error);
+        res.status(500).json({ error: getErrorReason(error) });
     }
 });
 
