@@ -4,6 +4,11 @@ const YTDlpWrap = require('yt-dlp-wrap').default;
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
+const ffmpegPath = require('@ffmpeg-installer/ffmpeg').path;
+
+const execFileAsync = promisify(execFile);
 // Node 18+ has native fetch.
 
 const app = express();
@@ -112,36 +117,44 @@ app.post('/api/info', async (req, res) => {
     }
 });
 
-app.get('/api/download', (req, res) => {
-    const { format } = req.query;
+// YouTube entrega imagen y sonido por separado: se descargan a una carpeta
+// temporal, se unen (o se pasan a MP3) con ffmpeg y después se envía el archivo.
+app.get('/api/download', async (req, res) => {
+    const isMp3 = req.query.format === 'mp3';
     const url = parseVideoUrl(req.query.url);
     if (!url) return res.status(400).json({ error: 'Enlace no válido. Usa YouTube, TikTok o Instagram.' });
 
-    console.log(`Download request for: ${url} [${format}]`);
+    console.log(`Download request for: ${url} [${isMp3 ? 'mp3' : 'mp4'}]`);
 
-    let ytArgs = [...BASE_ARGS, url];
-
-    if (format === 'mp3') {
-        ytArgs.push('-f', 'bestaudio/best');
-        res.header('Content-Disposition', 'attachment; filename="audio.m4a"');
-        res.header('Content-Type', 'audio/mp4');
-    } else {
-        ytArgs.push('-f', 'best');
-        res.header('Content-Disposition', 'attachment; filename="video.mp4"');
-        res.header('Content-Type', 'video/mp4');
-    }
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'conversor-'));
+    const cleanUp = () => fs.rm(tempDir, { recursive: true, force: true }, () => {});
 
     try {
-        const stream = ytDlpWrap.execStream(ytArgs);
-        stream.pipe(res);
+        const format = isMp3
+            ? ['-f', 'ba/b']
+            : ['-f', 'bv*[vcodec^=avc1]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b', '--merge-output-format', 'mp4'];
+        await ytDlpWrap.execPromise([
+            ...BASE_ARGS, ...format,
+            '--ffmpeg-location', ffmpegPath,
+            '-o', path.join(tempDir, 'media.%(ext)s'),
+            url,
+        ]);
 
-        stream.on('error', (err) => {
-            console.error('Stream error:', err);
-            // Cannot send error if headers sent
-        });
+        const downloaded = fs.readdirSync(tempDir).find((f) => f.startsWith('media.'));
+        if (!downloaded) throw new Error('ERROR: no se ha generado ningún archivo');
+        let file = path.join(tempDir, downloaded);
+
+        if (isMp3) {
+            const mp3 = path.join(tempDir, 'audio.mp3');
+            await execFileAsync(ffmpegPath, ['-y', '-loglevel', 'error', '-i', file, '-vn', '-b:a', '192k', mp3]);
+            file = mp3;
+        }
+
+        res.download(file, isMp3 ? 'audio.mp3' : `video${path.extname(file)}`, cleanUp);
     } catch (error) {
-        console.error('Download setup error:', error);
-        if (!res.headersSent) res.status(500).send('Download failed');
+        console.error('Download error:', error);
+        cleanUp();
+        if (!res.headersSent) res.status(500).send(`No se pudo descargar: ${getErrorReason(error)}`);
     }
 });
 
