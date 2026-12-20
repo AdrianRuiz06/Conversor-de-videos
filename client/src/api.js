@@ -1,6 +1,8 @@
 import axios from 'axios';
 
-const API_URL = 'http://localhost:3000/api';
+// En Pages se configura con la variable VITE_API_URL del repositorio
+const SERVER_URL = (import.meta.env.VITE_API_URL || 'http://localhost:3000').replace(/\/+$/, '');
+const API_URL = `${SERVER_URL}/api`;
 
 export const getVideoInfo = async (url) => {
     try {

@@ -16,6 +16,7 @@ app.use(express.json());
 const getBinaryFilename = () => {
     const platform = os.platform();
     if (platform === 'darwin') return 'yt-dlp_macos';
+    if (platform === 'win32') return 'yt-dlp.exe';
     if (platform === 'linux') return 'yt-dlp_linux';
     // Fallback or error? Let's default to linux for cloud/container environments if unknown
     console.warn(`Unknown platform ${platform}, defaulting to linux binary`);
@@ -32,7 +33,6 @@ let ytDlpWrap;
 const downloadFile = async (url, dest) => {
     const response = await fetch(url);
     if (!response.ok) throw new Error(`unexpected response ${response.statusText}`);
-    const fileStream = fs.createWriteStream(dest);
     const arrayBuffer = await response.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
     fs.writeFileSync(dest, buffer);
@@ -67,9 +67,24 @@ const ensuresYtDlp = async () => {
     }
 };
 
+// Solo enlaces http(s) de las plataformas admitidas. Evita que se cuelen
+// opciones de yt-dlp (--exec...) o direcciones internas en el parámetro url.
+const ALLOWED_HOSTS = ['youtube.com', 'youtu.be', 'tiktok.com', 'instagram.com'];
+const parseVideoUrl = (value) => {
+    if (typeof value !== 'string') return null;
+    try {
+        const parsed = new URL(value);
+        if (!['http:', 'https:'].includes(parsed.protocol)) return null;
+        const ok = ALLOWED_HOSTS.some((h) => parsed.hostname === h || parsed.hostname.endsWith(`.${h}`));
+        return ok ? parsed.href : null;
+    } catch {
+        return null;
+    }
+};
+
 app.post('/api/info', async (req, res) => {
-    const { url } = req.body;
-    if (!url) return res.status(400).json({ error: 'URL is required' });
+    const url = parseVideoUrl(req.body?.url);
+    if (!url) return res.status(400).json({ error: 'Enlace no válido. Usa YouTube, TikTok o Instagram.' });
 
     try {
         console.log(`Fetching info for: ${url}`);
@@ -89,8 +104,9 @@ app.post('/api/info', async (req, res) => {
 });
 
 app.get('/api/download', (req, res) => {
-    const { url, format } = req.query;
-    if (!url) return res.status(400).json({ error: 'URL is required' });
+    const { format } = req.query;
+    const url = parseVideoUrl(req.query.url);
+    if (!url) return res.status(400).json({ error: 'Enlace no válido. Usa YouTube, TikTok o Instagram.' });
 
     console.log(`Download request for: ${url} [${format}]`);
 
