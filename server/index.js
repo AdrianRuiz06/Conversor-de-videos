@@ -82,13 +82,22 @@ const parseVideoUrl = (value) => {
     }
 };
 
+// YouTube necesita un motor de JavaScript: usamos el mismo Node que ejecuta el servidor.
+const BASE_ARGS = ['--no-playlist', '--js-runtimes', `node:${process.execPath}`];
+
+// Saca el motivo real del fallo de la salida de yt-dlp
+const getErrorReason = (error) => {
+    const line = String(error?.message || error).split('\n').filter((l) => l.startsWith('ERROR:')).pop();
+    return line ? line.replace('ERROR:', '').trim() : 'Mira la terminal del servidor para ver el motivo.';
+};
+
 app.post('/api/info', async (req, res) => {
     const url = parseVideoUrl(req.body?.url);
     if (!url) return res.status(400).json({ error: 'Enlace no válido. Usa YouTube, TikTok o Instagram.' });
 
     try {
         console.log(`Fetching info for: ${url}`);
-        const metadata = await ytDlpWrap.getVideoInfo(url);
+        const metadata = await ytDlpWrap.getVideoInfo([...BASE_ARGS, '-f', 'b/bv*+ba/ba', url]);
         res.json({
             title: metadata.title,
             thumbnail: metadata.thumbnail,
@@ -99,7 +108,7 @@ app.post('/api/info', async (req, res) => {
         });
     } catch (error) {
         console.error('Error fetching metadata:', error);
-        res.status(500).json({ error: 'Failed to fetch video info', details: error.message });
+        res.status(500).json({ error: `No se pudo leer el vídeo: ${getErrorReason(error)}` });
     }
 });
 
@@ -110,7 +119,7 @@ app.get('/api/download', (req, res) => {
 
     console.log(`Download request for: ${url} [${format}]`);
 
-    let ytArgs = [url];
+    let ytArgs = [...BASE_ARGS, url];
 
     if (format === 'mp3') {
         ytArgs.push('-f', 'bestaudio/best');
